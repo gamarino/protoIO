@@ -80,6 +80,15 @@ void markAppend(int fd);
 bool isAppend(int fd);
 void unmarkAppend(int fd);
 
+// The access mode of the descriptors protoIO opened (file::open), for
+// file::stat(fd): the C runtime does not expose it either. Set by the open
+// that creates the descriptor, dropped with the append mark (closeDescriptor,
+// protoio::forget). accessOf answers false for a descriptor without a mark.
+// Thread-safe.
+void markAccess(int fd, bool read, bool write);
+bool accessOf(int fd, bool& read, bool& write);
+void unmarkAccess(int fd);
+
 // Switches a socket between blocking and non-blocking (FIONBIO).
 void setNonBlocking(SOCKET s, bool on);
 

@@ -18,6 +18,9 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#if defined(__APPLE__)
+#include <sys/param.h>  // MAXPATHLEN, for F_GETPATH
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -333,6 +336,7 @@ int open(const std::string& path, const OpenOptions& options) {
     if (options.exclusive) flags |= O_EXCL;
     if (options.truncate) flags |= O_TRUNC;
     if (options.append) flags |= O_APPEND;
+    if (options.nonBlocking) flags |= O_NONBLOCK | O_NOCTTY;
     int fd;
     do fd = ::open(path.c_str(), flags, static_cast<mode_t>(options.permissions));
     while (fd < 0 && errno == EINTR);
@@ -427,6 +431,67 @@ std::int64_t linkCount(int fd) {
     struct stat st{};
     if (::fstat(fd, &st) != 0) fileError(fdName(fd), errno, "cannot read the link count of");
     return static_cast<std::int64_t>(st.st_nlink);
+}
+
+// ------------------------------------------------- the identity of an open file
+
+Stat stat(int fd) {
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) fileError(fdName(fd), errno, "cannot read the status of");
+    const int fl = ::fcntl(fd, F_GETFL);
+    if (fl < 0) fileError(fdName(fd), errno, "cannot read the status of");
+    Stat s;
+    s.isFile = S_ISREG(st.st_mode);
+    s.isDirectory = S_ISDIR(st.st_mode);
+    s.size = static_cast<std::int64_t>(st.st_size);
+#if defined(__APPLE__)
+    s.modifiedMs = static_cast<std::int64_t>(st.st_mtimespec.tv_sec) * 1000 + st.st_mtimespec.tv_nsec / 1000000;
+#else
+    s.modifiedMs = static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000 + st.st_mtim.tv_nsec / 1000000;
+#endif
+    const int accessMode = fl & O_ACCMODE;
+    s.readable = accessMode == O_RDONLY || accessMode == O_RDWR;
+    s.writable = accessMode == O_WRONLY || accessMode == O_RDWR;
+    s.linkCount = static_cast<std::int64_t>(st.st_nlink);
+    return s;
+}
+
+std::optional<std::string> pathOf(int fd) {
+#if defined(__linux__)
+    // The magic link names the open file; a pipe or a socket answers
+    // "pipe:[...]" or "socket:[...]", which is not a path.
+    const std::string link = "/proc/self/fd/" + std::to_string(fd);
+    std::string buf(256, '\0');
+    for (;;) {
+        const ssize_t n = ::readlink(link.c_str(), buf.data(), buf.size());
+        if (n < 0) return std::nullopt;  // no /proc, or a closed descriptor
+        if (static_cast<std::size_t>(n) < buf.size()) {
+            buf.resize(static_cast<std::size_t>(n));
+            break;
+        }
+        buf.resize(buf.size() * 2);  // perhaps cut: try a larger buffer
+    }
+    if (buf.empty() || buf[0] != '/') return std::nullopt;
+    return buf;
+#elif defined(__APPLE__)
+    char buf[MAXPATHLEN];
+    if (::fcntl(fd, F_GETPATH, buf) == -1) return std::nullopt;
+    const std::string p(buf);
+    if (p.empty() || p[0] != '/') return std::nullopt;
+    return p;
+#else
+    (void)fd;
+    return std::nullopt;  // no query on this system: isSameFile is the fallback
+#endif
+}
+
+bool isSameFile(int fd, const std::string& path) {
+    struct stat opened{};
+    if (::fstat(fd, &opened) != 0) fileError(fdName(fd), errno, "cannot read the status of");
+    if (path.find('\0') != std::string::npos) return false;  // no file has that name
+    struct stat named{};
+    if (::stat(path.c_str(), &named) != 0) return false;
+    return opened.st_dev == named.st_dev && opened.st_ino == named.st_ino;
 }
 
 void truncate(int fd, std::int64_t newSize) {

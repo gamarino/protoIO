@@ -87,10 +87,39 @@ void unmarkAppend(int fd) {
     g_appendFds.erase(fd);
 }
 
+// --------------------------------------------------- access modes
+
+namespace {
+
+std::mutex g_accessMutex;
+std::unordered_map<int, unsigned> g_accessFds;  // guarded by g_accessMutex: bit 1 read, bit 2 write
+
+} // namespace
+
+void markAccess(int fd, bool read, bool write) {
+    std::lock_guard<std::mutex> lock(g_accessMutex);
+    g_accessFds[fd] = (read ? 1u : 0u) | (write ? 2u : 0u);
+}
+
+bool accessOf(int fd, bool& read, bool& write) {
+    std::lock_guard<std::mutex> lock(g_accessMutex);
+    const auto it = g_accessFds.find(fd);
+    if (it == g_accessFds.end()) return false;
+    read = (it->second & 1u) != 0;
+    write = (it->second & 2u) != 0;
+    return true;
+}
+
+void unmarkAccess(int fd) {
+    std::lock_guard<std::mutex> lock(g_accessMutex);
+    g_accessFds.erase(fd);
+}
+
 void closeDescriptor(int fd) {
     // Before the number is released: a descriptor opened right after the
     // close may get it, and must not inherit the mark.
     unmarkAppend(fd);
+    unmarkAccess(fd);
     SOCKET s = INVALID_SOCKET;
     if (fd >= kSocketBase) {
         std::lock_guard<std::mutex> lock(g_sockMutex);
