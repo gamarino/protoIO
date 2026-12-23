@@ -3,12 +3,12 @@
 All notable changes to protoIO are recorded here. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.8.0 - 2026-12-23
 
-Planned as 0.8.0 (the version in `CMakeLists.txt`): new API, the identity of
-an open file, requested for protoST's `BinaryFile` by protoBaseST (a port of
-ProtoBase's `read_data_file`, which opens a file it checked and verifies,
-on the descriptor, that it is the file the check allowed).
+A minor release: new API, the identity of an open file, requested for
+protoST's `BinaryFile` by protoBaseST (a port of ProtoBase's
+`read_data_file`, which opens a file it checked and verifies, on the
+descriptor, that it is the file the check allowed).
 
 ### Added
 
@@ -67,7 +67,7 @@ fails to configure where none does (a package-only build). protoST requires
   a4274c43, tag v0.7.0) and `.github/workflows/cross-platform.yml:37`.
 
 Neither calls the new API; each only needs the floor (and pins) moved to
-0.8.0. Not changed in this branch.
+0.8.0.
 
 ## 0.7.1 - 2026-11-23
 
