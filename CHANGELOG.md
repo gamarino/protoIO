@@ -5,6 +5,43 @@ All notable changes to protoIO are recorded here. The project follows
 
 ## Unreleased
 
+Planned as 0.8.0 (the version in `CMakeLists.txt`): new API, the identity of
+an open file, requested for protoST's `BinaryFile` by protoBaseST (a port of
+ProtoBase's `read_data_file`, which opens a file it checked and verifies,
+on the descriptor, that it is the file the check allowed).
+
+### Added
+
+- `file::OpenOptions::nonBlocking`: `O_NONBLOCK | O_NOCTTY` on POSIX, so
+  opening a FIFO with no writer, or a device, answers at once instead of
+  waiting, and a terminal never becomes the controlling terminal. A regular
+  file reads and writes as without it. Accepted with no effect on Windows.
+- `file::stat(int fd)`: the `Stat` of the open descriptor (`fstat`;
+  `GetFileInformationByHandle` and `GetFileType` on Windows). `isFile` is
+  true for a regular file only (`S_ISREG`): a FIFO, a socket, a device and a
+  directory answer false. `readable` and `writable` are the descriptor's
+  access mode (`fcntl(F_GETFL)`); on Windows they are recorded by protoIO's
+  own `file::open` and false for any other descriptor. A closed descriptor
+  throws `FileSystem` (`EBADF`).
+- `file::pathOf(int fd)`: the absolute path the system gives for the open
+  descriptor: Linux `readlink("/proc/self/fd/<fd>")`, macOS
+  `fcntl(F_GETPATH)`, Windows `GetFinalPathNameByHandleW` without its
+  `\\?\` prefix. `std::nullopt` when the system cannot tell (no `/proc`,
+  an error, a handle that is not a disk file) or answers something that is
+  not an absolute path (Linux's `pipe:[...]`). Answered as the system says
+  it, including Linux's `" (deleted)"` suffix.
+- `file::isSameFile(int fd, path)`: whether the path, symbolic links
+  followed, names the open file: the same device and inode (POSIX), the same
+  volume serial number and file index (Windows). False when the path cannot
+  be examined; a closed descriptor throws `FileSystem` (`EBADF`).
+
+### Changed
+
+- Windows: `finalPathOf` (behind `realPath`) and `pathOf` share one helper
+  that reads a handle's final path. The Windows and macOS code of this
+  release was written by inspection, parallel to `linkCount` and `realPath`,
+  without a build on those systems.
+
 ## 0.7.1 - 2026-11-23
 
 A patch release: a socket's timeout now bounds a large write. Before it, a

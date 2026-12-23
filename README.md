@@ -64,7 +64,8 @@ Added in 0.3.0 as the ground for the runtimes' databases (ProtoBase shares its
 on-disk directory with them). Contracts worth knowing:
 
 - **File operations** (`protoio/file.h`): `open(path, OpenOptions)`, `readAt`,
-  `writeAt`, `appendData`, `size`, `linkCount` (0.6.0), `truncate`, `sync`, `dataSync`,
+  `writeAt`, `appendData`, `size`, `linkCount` (0.6.0), `stat(fd)`, `pathOf`,
+  `isSameFile` (0.8.0), `truncate`, `sync`, `dataSync`,
   `syncDirectory`, `replace`, and the lock `tryLock`/`lock`/`unlock`.
 - `readAt` answers fewer bytes than asked only at the end of the file.
 - `linkCount(fd)` (0.6.0) answers the hard links of the open file (`fstat`
@@ -80,6 +81,27 @@ on-disk directory with them). Contracts worth knowing:
   A store names its lock file after it, so a symbolic link to the data file
   (or to a directory above it) and the real path take the same lock, as
   ProtoBase's log does. Unlike CPython, a link loop throws (`ELOOP`).
+- **The identity of an open file** (0.8.0), for a program that checks a path
+  and must read exactly the file the check allowed (the path may be renamed
+  or replaced between the check and the open; the descriptor cannot):
+  - `OpenOptions::nonBlocking` adds `O_NONBLOCK | O_NOCTTY` on POSIX, so
+    opening a FIFO with no writer, or a device, answers at once and a
+    terminal never becomes the controlling terminal; a regular file reads
+    and writes as without it. Accepted with no effect on Windows.
+  - `stat(fd)` answers the `Stat` of the open descriptor (`fstat`;
+    `GetFileInformationByHandle`). `isFile` is true for a regular file only.
+    `readable` and `writable` give the descriptor's access mode (on Windows,
+    for the descriptors protoIO opened).
+  - `pathOf(fd)` answers the path the system gives for the descriptor:
+    `/proc/self/fd/<fd>` on Linux (with its `" (deleted)"` suffix when the
+    last name was removed), `F_GETPATH` on macOS, `GetFinalPathNameByHandleW`
+    on Windows; `std::nullopt` where the system cannot tell, or answers
+    something that is not an absolute path (a pipe, a socket).
+  - `isSameFile(fd, path)` compares the file a path names (links followed)
+    with the open one: device and inode on POSIX (CPython's
+    `os.path.samestat`), volume serial number and file index on Windows;
+    false when the path cannot be examined. It is the fallback where
+    `pathOf` answers `std::nullopt`.
 - One appender per descriptor: `appendData` answers the offset where the data
   starts, which is only well defined with a single appender at a time.
   Concurrent `readAt` calls on the same descriptor are safe. `writeAt` on an
