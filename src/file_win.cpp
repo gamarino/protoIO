@@ -180,6 +180,7 @@ int open(const std::string& path, Mode mode) {
     if (fd < 0) fileError(path, errno, "cannot open");
     protoio::forget(fd);  // a stale state for a reused number must not survive
     if (mode == Mode::Append) win::markAppend(fd);  // writeAt refuses it
+    win::markAccess(fd, mode == Mode::Read || mode == Mode::ReadWrite, mode != Mode::Read);  // for stat(fd)
     return fd;
 }
 
@@ -364,6 +365,30 @@ std::wstring fullPathOf(const std::wstring& p, const std::string& path) {
     return buf;
 }
 
+// The final path of an open handle, without the "\\?\" prefix
+// ("\\?\UNC\server\share" answers "\\server\share"); false with the Win32
+// error when the system cannot tell (a handle that is not a disk file).
+bool finalPathOfHandle(HANDLE h, std::wstring& out, DWORD& err) {
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = ::GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()),
+                                                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (n == 0) {
+            err = ::GetLastError();
+            return false;
+        }
+        if (n < buf.size()) {
+            buf.resize(n);
+            break;
+        }
+        buf.resize(n);  // too small: n counts the terminator
+    }
+    if (buf.rfind(L"\\\\?\\UNC\\", 0) == 0) buf = L"\\\\" + buf.substr(8);
+    else if (buf.rfind(L"\\\\?\\", 0) == 0) buf = buf.substr(4);
+    out = std::move(buf);
+    return true;
+}
+
 // The final path of an existing file or directory, with symbolic links and
 // junctions followed, without the "\\?\" prefix; false with the Win32 error
 // when it cannot be opened.
@@ -374,26 +399,9 @@ bool finalPathOf(const std::wstring& p, std::wstring& out, DWORD& err) {
         err = ::GetLastError();
         return false;
     }
-    std::wstring buf(MAX_PATH, L'\0');
-    for (;;) {
-        const DWORD n = ::GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()),
-                                                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-        if (n == 0) {
-            err = ::GetLastError();
-            ::CloseHandle(h);
-            return false;
-        }
-        if (n < buf.size()) {
-            buf.resize(n);
-            break;
-        }
-        buf.resize(n);  // too small: n counts the terminator
-    }
+    const bool ok = finalPathOfHandle(h, out, err);
     ::CloseHandle(h);
-    if (buf.rfind(L"\\\\?\\UNC\\", 0) == 0) buf = L"\\\\" + buf.substr(8);
-    else if (buf.rfind(L"\\\\?\\", 0) == 0) buf = buf.substr(4);
-    out = std::move(buf);
-    return true;
+    return ok;
 }
 
 // The errors that say a component of the path is missing (or not a
@@ -495,10 +503,13 @@ int open(const std::string& path, const OpenOptions& options) {
     if (options.append) flags |= _O_APPEND;
     // options.permissions has no Windows meaning (the file gets its
     // directory's inherited ACL), as for CPython's os.open.
+    // options.nonBlocking has none either: opening never waits for another
+    // end on Windows, and a console never becomes a controlling terminal.
     const int fd = openPath(path, flags);
     if (fd < 0) fileError(path, errno, "cannot open");
     protoio::forget(fd);  // a stale state for a reused number must not survive
     if (options.append) win::markAppend(fd);  // writeAt refuses it
+    win::markAccess(fd, options.read, write);  // for stat(fd)
     return fd;
 }
 
@@ -575,6 +586,65 @@ std::int64_t linkCount(int fd) {
     if (!::GetFileInformationByHandle(h, &info))
         fileError(fdName(fd), win::errnoOfWin32(::GetLastError()), "cannot read the link count of");
     return static_cast<std::int64_t>(info.nNumberOfLinks);
+}
+
+// ------------------------------------------------- the identity of an open file
+
+Stat stat(int fd) {
+    const HANDLE h = handleOf(fd, "cannot read the status of");
+    BY_HANDLE_FILE_INFORMATION info{};
+    const DWORD type = ::GetFileType(h);
+    Stat s;
+    if (type == FILE_TYPE_DISK) {
+        if (!::GetFileInformationByHandle(h, &info))
+            fileError(fdName(fd), win::errnoOfWin32(::GetLastError()), "cannot read the status of");
+        s.isDirectory = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        s.isFile = !s.isDirectory && !(info.dwFileAttributes & FILE_ATTRIBUTE_DEVICE);
+        s.size = s.isDirectory ? 0 : static_cast<std::int64_t>((static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow);
+        // FILETIME counts 100 ns intervals since 1601-01-01.
+        const std::uint64_t ft = (static_cast<std::uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+        s.modifiedMs = static_cast<std::int64_t>(ft / 10000) - 11644473600000LL;
+        s.linkCount = static_cast<std::int64_t>(info.nNumberOfLinks);
+    }
+    // A pipe, a console or another character device is not a regular file,
+    // and GetFileInformationByHandle does not describe it: the rest stays 0.
+    bool read = false, write = false;
+    if (win::accessOf(fd, read, write)) {
+        s.readable = read;
+        s.writable = write;
+    }
+    return s;
+}
+
+std::optional<std::string> pathOf(int fd) {
+    const HANDLE h = handleOf(fd, "cannot read the path of");
+    if (::GetFileType(h) != FILE_TYPE_DISK) return std::nullopt;
+    std::wstring final;
+    DWORD err = 0;
+    if (!finalPathOfHandle(h, final, err)) return std::nullopt;
+    return win::narrow(final);
+}
+
+bool isSameFile(int fd, const std::string& path) {
+    const HANDLE h = handleOf(fd, "cannot read the status of");
+    BY_HANDLE_FILE_INFORMATION opened{};
+    if (!::GetFileInformationByHandle(h, &opened)) {
+        // Not a disk file: no path can name it.
+        if (::GetFileType(h) != FILE_TYPE_DISK) return false;
+        fileError(fdName(fd), win::errnoOfWin32(::GetLastError()), "cannot read the status of");
+    }
+    if (path.find('\0') != std::string::npos) return false;  // no file has that name
+    // Opening the path follows a symbolic link, as stat(2) does (see stat).
+    const HANDLE other = ::CreateFileW(win::widen(path).c_str(), FILE_READ_ATTRIBUTES,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                       OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (other == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION named{};
+    const BOOL ok = ::GetFileInformationByHandle(other, &named);
+    ::CloseHandle(other);
+    if (!ok) return false;
+    return opened.dwVolumeSerialNumber == named.dwVolumeSerialNumber
+        && opened.nFileIndexHigh == named.nFileIndexHigh && opened.nFileIndexLow == named.nFileIndexLow;
 }
 
 void truncate(int fd, std::int64_t newSize) {

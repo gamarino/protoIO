@@ -3,7 +3,71 @@
 All notable changes to protoIO are recorded here. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.8.0 - 2026-12-23
+
+A minor release: new API, the identity of an open file, requested for
+protoST's `BinaryFile` by protoBaseST (a port of ProtoBase's
+`read_data_file`, which opens a file it checked and verifies, on the
+descriptor, that it is the file the check allowed).
+
+### Added
+
+- `file::OpenOptions::nonBlocking`: `O_NONBLOCK | O_NOCTTY` on POSIX, so
+  opening a FIFO with no writer, or a device, answers at once instead of
+  waiting, and a terminal never becomes the controlling terminal. A regular
+  file reads and writes as without it. Accepted with no effect on Windows.
+- `file::stat(int fd)`: the `Stat` of the open descriptor (`fstat`;
+  `GetFileInformationByHandle` and `GetFileType` on Windows). `isFile` is
+  true for a regular file only (`S_ISREG`): a FIFO, a socket, a device and a
+  directory answer false. `readable` and `writable` are the descriptor's
+  access mode (`fcntl(F_GETFL)`); on Windows they are recorded by protoIO's
+  own `file::open` and false for any other descriptor. A closed descriptor
+  throws `FileSystem` (`EBADF`).
+- `file::pathOf(int fd)`: the absolute path the system gives for the open
+  descriptor: Linux `readlink("/proc/self/fd/<fd>")`, macOS
+  `fcntl(F_GETPATH)`, Windows `GetFinalPathNameByHandleW` without its
+  `\\?\` prefix. `std::nullopt` when the system cannot tell (no `/proc`,
+  an error, a handle that is not a disk file) or answers something that is
+  not an absolute path (Linux's `pipe:[...]`). Answered as the system says
+  it, including Linux's `" (deleted)"` suffix. A closed descriptor throws
+  `FileSystem` (`EBADF`) on every platform.
+- `file::isSameFile(int fd, path)`: whether the path, symbolic links
+  followed, names the open file: the same device and inode (POSIX), the same
+  volume serial number and file index (Windows). False when the path cannot
+  be examined; a closed descriptor throws `FileSystem` (`EBADF`).
+
+### Changed
+
+- Windows: `finalPathOf` (behind `realPath`) and `pathOf` share one helper
+  that reads a handle's final path. The Windows and macOS code was built and
+  tested in CI (MSVC x64 and Apple clang arm64, every new test passing,
+  `F_GETPATH` after a rename included).
+
+### Ecosystem: the other runtimes must raise their protoIO floor
+
+protoIO's CMake package stays `SameMinorVersion` compatible
+(`CMakeLists.txt`, `write_basic_package_version_file`), so once 0.8.0 is
+installed system-wide (`protoio-dev`), a runtime that asks for 0.7.x refuses
+it: it falls back to a sibling `../protoIO` checkout where one exists and
+fails to configure where none does (a package-only build). protoST requires
+0.8.0 for the additions above; in the same ecosystem release:
+
+- **protoClojure** asks for 0.7.1: `CMakeLists.txt:203`
+  (`find_package(protoIO 0.7.1 CONFIG QUIET)`, with its comment at 199-202),
+  `docs/INSTALLATION.md:27` ("protoIO 0.7.1 or a later 0.7"), and the CI pins
+  `.github/workflows/ci.yml:64-70` (`PROTOIO_REF` ecdfb62, tag v0.7.1) and
+  `.github/workflows/cross-platform.yml:30-32`.
+- **protoScala** asks for 0.7.0: `CMakeLists.txt:363`
+  (`PROTOSCALA_PROTOIO_MIN_VERSION "0.7.0"`, with its reasoning at 355-362:
+  it took 0.7.0 so that it and protoST link one protoIO archive in
+  `umd/protost-interop`; with protoST at 0.8.0 that holds only at 0.8.0),
+  `docs/INSTALLATION.md:34` ("protoIO 0.7.0 or newer within 0.7"),
+  `README.md:360`, `docs/DECISIONS-LOG.md:843` (the 2026-11-14 entry to
+  supersede), and the CI pins `.github/workflows/ci.yml:73-83` (`PROTOIO_REF`
+  a4274c43, tag v0.7.0) and `.github/workflows/cross-platform.yml:37`.
+
+Neither calls the new API; each only needs the floor (and pins) moved to
+0.8.0.
 
 ## 0.7.1 - 2026-11-23
 

@@ -129,6 +129,13 @@ struct OpenOptions {
     bool create = false, exclusive = false;  // exclusive (O_EXCL, needs create): FileExists if present
     bool truncate = false, append = false;   // truncate needs write; append implies write
     int permissions = 0644;                  // for a created file; ignored on Windows
+    // POSIX: adds O_NONBLOCK and O_NOCTTY. Opening a FIFO with no writer, or
+    // a device, answers at once instead of waiting, and a terminal never
+    // becomes the controlling terminal. O_NONBLOCK stays set on the
+    // descriptor; it has no effect on a regular file, so readAt and writeAt
+    // behave as without it. (Opening a FIFO for writing with no reader then
+    // fails with ENXIO instead of waiting.) Windows: accepted, no effect.
+    bool nonBlocking = false;
 };
 
 // Opens a file (close-on-exec, binary) and answers its descriptor. An
@@ -188,6 +195,45 @@ std::int64_t size(int fd);
 // one opened, if the path was renamed or replaced in between. The count is a
 // snapshot: another process may add or remove a name at once.
 std::int64_t linkCount(int fd);
+
+// ------------------------------------------------- the identity of an open file
+//
+// What a program asks the descriptor, not the path, to be sure the file it
+// reads is the one a check of its path allowed: the path may be renamed or
+// replaced between the check and the open, the descriptor cannot.
+
+// The Stat of the open file, read from the descriptor: fstat;
+// GetFileInformationByHandle (and GetFileType) on Windows. isFile is true
+// for a regular file only (POSIX S_ISREG; on Windows a disk file that is not
+// a directory): a FIFO, a socket, a device and a directory answer false.
+// readable and writable say whether this descriptor was opened for reading
+// and for writing (fcntl F_GETFL's access mode): they describe the
+// descriptor, where stat(path) asks access(2) for the process. On Windows
+// they are known for the descriptors protoIO opened itself, and false for
+// any other. A closed descriptor throws FileSystem (EBADF).
+Stat stat(int fd);
+
+// The absolute path the system gives for the open descriptor: Linux
+// readlink("/proc/self/fd/<fd>"), macOS fcntl(F_GETPATH), Windows
+// GetFinalPathNameByHandleW, without its "\\?\" prefix as realPath(path)
+// answers it. std::nullopt when the platform has no such query or the query
+// fails (no /proc mounted, an error from fcntl, a handle that is not a disk
+// file), and when the system answers something that is not an absolute path
+// (Linux's "pipe:[...]" and "socket:[...]" for a pipe or a socket): it never
+// answers a path it did not get from the descriptor. The answer is what the
+// system says, unchanged, including Linux's " (deleted)" suffix for a file
+// whose last name was removed. isSameFile is the fallback where it answers
+// std::nullopt. A closed descriptor throws FileSystem (EBADF), as for stat.
+std::optional<std::string> pathOf(int fd);
+
+// Whether `path` (symbolic links followed, as stat(2)) names the file open on
+// `fd`: the same device and inode on POSIX (CPython's os.path.samestat), the
+// same volume serial number and file index on Windows. False when the path
+// cannot be examined (it does not exist, a component cannot be searched, it
+// holds a NUL byte). The descriptor is examined first: a closed one throws
+// FileSystem (EBADF). As every answer here, it may be out of date at once:
+// another process may rename or replace the path meanwhile.
+bool isSameFile(int fd, const std::string& path);
 
 // Sets the size of the file (ftruncate), cutting it or extending it with
 // zeros. This overload has no guard (see EndGuard below).

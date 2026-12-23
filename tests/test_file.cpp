@@ -36,6 +36,8 @@
 #endif
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -186,6 +188,190 @@ TEST(File, LinkCountOfAClosedDescriptorThrows) {
         EXPECT_EQ(e.sysErrno, EBADF);
     }
 }
+
+// ------------------------------------------------- the identity of an open file
+
+// A regular file opened with nonBlocking reads as without it; stat(fd)
+// describes the file and the descriptor's access mode.
+TEST(File, StatOfADescriptor) {
+    TempDir d;
+    file::write(d / "a.txt", "alpha");
+    file::OpenOptions o;
+    o.read = true;
+    o.nonBlocking = true;
+    const int fd = file::open(d / "a.txt", o);
+    const file::Stat s = file::stat(fd);
+    EXPECT_TRUE(s.isFile);
+    EXPECT_FALSE(s.isDirectory);
+    EXPECT_EQ(s.size, 5);
+    EXPECT_EQ(s.modifiedMs, file::stat(d / "a.txt")->modifiedMs);
+    EXPECT_TRUE(s.readable);
+    EXPECT_FALSE(s.writable);  // the descriptor was opened for reading only
+    EXPECT_EQ(s.linkCount, 1);
+    EXPECT_EQ(file::readAt(fd, 0, 100), "alpha");
+#ifndef _WIN32
+    EXPECT_NE(::fcntl(fd, F_GETFL) & O_NONBLOCK, 0);
+#endif
+    protoio::close(fd);
+
+    file::OpenOptions w;
+    w.read = true;
+    w.write = true;
+    const int rw = file::open(d / "a.txt", w);
+    EXPECT_TRUE(file::stat(rw).readable);
+    EXPECT_TRUE(file::stat(rw).writable);
+    protoio::close(rw);
+    file::OpenOptions wo;
+    wo.write = true;
+    const int wfd = file::open(d / "a.txt", wo);
+    EXPECT_FALSE(file::stat(wfd).readable);
+    EXPECT_TRUE(file::stat(wfd).writable);
+    protoio::close(wfd);
+}
+
+TEST(File, StatOfAClosedDescriptorThrows) {
+    TempDir d;
+    file::write(d / "c", "x");
+    const int fd = file::open(d / "c", file::Mode::Read);
+    protoio::close(fd);
+    try {
+        (void)file::stat(fd);
+        ADD_FAILURE() << "no Error was thrown";
+    } catch (const Error& e) {
+        EXPECT_EQ(e.kind, Error::Kind::FileSystem);
+        EXPECT_EQ(e.sysErrno, EBADF);
+    }
+    try {
+        (void)file::isSameFile(fd, d / "c");
+        ADD_FAILURE() << "no Error was thrown";
+    } catch (const Error& e) {
+        EXPECT_EQ(e.kind, Error::Kind::FileSystem);
+        EXPECT_EQ(e.sysErrno, EBADF);
+    }
+    // pathOf too, on every platform: a closed descriptor is an error, not a
+    // file whose path the system cannot tell.
+    try {
+        (void)file::pathOf(fd);
+        ADD_FAILURE() << "no Error was thrown";
+    } catch (const Error& e) {
+        EXPECT_EQ(e.kind, Error::Kind::FileSystem);
+        EXPECT_EQ(e.sysErrno, EBADF);
+    }
+}
+
+// The descriptor keeps naming the file it opened when the path moves, and a
+// new file under the old name is another file.
+TEST(File, PathOfAndIsSameFileFollowTheDescriptor) {
+    TempDir d;
+    file::write(d / "a.txt", "alpha");
+    const int fd = file::open(d / "a.txt", file::Mode::Read);
+    EXPECT_TRUE(file::isSameFile(fd, d / "a.txt"));
+    const std::optional<std::string> p = file::pathOf(fd);
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+    // Linux needs /proc mounted; every CI machine has it.
+    ASSERT_TRUE(p);
+    EXPECT_EQ(*p, file::realPath(d / "a.txt"));
+#endif
+    file::move(d / "a.txt", d / "b.txt");
+    EXPECT_TRUE(file::isSameFile(fd, d / "b.txt"));
+    EXPECT_FALSE(file::isSameFile(fd, d / "a.txt"));  // nothing there
+    const std::optional<std::string> moved = file::pathOf(fd);
+    EXPECT_TRUE(!moved || *moved == file::realPath(d / "b.txt"));
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+    EXPECT_TRUE(moved);
+#endif
+    file::write(d / "a.txt", "other");
+    EXPECT_FALSE(file::isSameFile(fd, d / "a.txt"));
+    EXPECT_FALSE(file::isSameFile(fd, d / "missing"));
+    EXPECT_FALSE(file::isSameFile(fd, d / "b.txt/below"));     // not a directory
+    EXPECT_FALSE(file::isSameFile(fd, std::string("b\0x", 3)));  // a NUL byte
+    EXPECT_EQ(file::readAt(fd, 0, 100), "alpha");
+    protoio::close(fd);
+}
+
+#ifndef _WIN32
+// POSIX: a symbolic link to the file names the same file; Linux answers the
+// system's " (deleted)" suffix as it says it.
+TEST(File, IsSameFileFollowsSymbolicLinks) {
+    TempDir d;
+    file::write(d / "f", "x");
+    ASSERT_EQ(::symlink((d / "f").c_str(), (d / "link").c_str()), 0) << std::strerror(errno);
+    const int fd = file::open(d / "link", file::Mode::Read);
+    EXPECT_TRUE(file::isSameFile(fd, d / "f"));
+    EXPECT_TRUE(file::isSameFile(fd, d / "link"));
+#if defined(__linux__) || defined(__APPLE__)
+    ASSERT_TRUE(file::pathOf(fd));
+    EXPECT_EQ(*file::pathOf(fd), file::realPath(d / "f"));
+#endif
+    EXPECT_TRUE(file::remove(d / "link"));
+    EXPECT_TRUE(file::remove(d / "f"));
+#ifdef __linux__
+    ASSERT_TRUE(file::pathOf(fd));
+    EXPECT_EQ(*file::pathOf(fd), file::realPath(d.path) + "/f (deleted)");
+#endif
+    protoio::close(fd);
+}
+
+// POSIX: a pipe has no path (Linux's "pipe:[...]" is not one).
+TEST(File, PathOfAPipeIsAbsent) {
+    int fds[2];
+    ASSERT_EQ(::pipe(fds), 0);
+    EXPECT_EQ(file::pathOf(fds[0]), std::nullopt);
+    EXPECT_FALSE(file::stat(fds[0]).isFile);
+    EXPECT_FALSE(file::stat(fds[0]).isDirectory);
+    ::close(fds[0]);
+    ::close(fds[1]);
+}
+
+// POSIX: nonBlocking opens a FIFO with no writer at once (without it the
+// open waits for one), and stat(fd) says it is not a regular file. The open
+// runs on a thread: if it waits, the test fails after 5 s and opens the
+// writer end to release it, so a regression cannot hang the suite.
+TEST(File, NonBlockingOpensAFifoAtOnce) {
+    TempDir d;
+    const std::string fifo = d / "p";
+    ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0) << std::strerror(errno);
+    std::atomic<int> fd{-1};
+    std::atomic<bool> done{false};
+    std::thread opener([&] {
+        file::OpenOptions o;
+        o.read = true;
+        o.nonBlocking = true;
+        fd = file::open(fifo, o);
+        done = true;
+    });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!done && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const bool answeredAtOnce = done;
+    int writer = -1;
+    if (!answeredAtOnce) writer = ::open(fifo.c_str(), O_WRONLY);  // releases the waiting open
+    opener.join();
+    if (writer >= 0) ::close(writer);
+    EXPECT_TRUE(answeredAtOnce) << "the open waited for a writer";
+    ASSERT_GE(fd.load(), 0);
+    const file::Stat s = file::stat(fd);
+    EXPECT_FALSE(s.isFile);
+    EXPECT_FALSE(s.isDirectory);
+    EXPECT_FALSE(file::isSameFile(fd, d.path));
+    EXPECT_TRUE(file::isSameFile(fd, fifo));
+    protoio::close(fd);
+}
+
+// POSIX: a directory opens for reading, and stat(fd) tells it.
+TEST(File, StatOfAnOpenDirectory) {
+    TempDir d;
+    file::OpenOptions o;
+    o.read = true;
+    o.nonBlocking = true;
+    const int fd = file::open(d.path, o);
+    const file::Stat s = file::stat(fd);
+    EXPECT_TRUE(s.isDirectory);
+    EXPECT_FALSE(s.isFile);
+    EXPECT_TRUE(file::isSameFile(fd, d.path));
+    protoio::close(fd);
+}
+#endif
 
 TEST(File, DirectoriesListRemoveCopyMove) {
     TempDir d;
