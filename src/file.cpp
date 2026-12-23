@@ -457,6 +457,9 @@ Stat stat(int fd) {
 }
 
 std::optional<std::string> pathOf(int fd) {
+    // A closed descriptor is an error, as for stat(fd), on every platform
+    // (Windows' handleOf throws EBADF too), not a path the system cannot tell.
+    if (::fcntl(fd, F_GETFD) < 0) fileError(fdName(fd), errno, "cannot read the path of");
 #if defined(__linux__)
     // The magic link names the open file; a pipe or a socket answers
     // "pipe:[...]" or "socket:[...]", which is not a path.
@@ -464,7 +467,7 @@ std::optional<std::string> pathOf(int fd) {
     std::string buf(256, '\0');
     for (;;) {
         const ssize_t n = ::readlink(link.c_str(), buf.data(), buf.size());
-        if (n < 0) return std::nullopt;  // no /proc, or a closed descriptor
+        if (n < 0) return std::nullopt;  // no /proc mounted
         if (static_cast<std::size_t>(n) < buf.size()) {
             buf.resize(static_cast<std::size_t>(n));
             break;

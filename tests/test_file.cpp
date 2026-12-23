@@ -248,6 +248,15 @@ TEST(File, StatOfAClosedDescriptorThrows) {
         EXPECT_EQ(e.kind, Error::Kind::FileSystem);
         EXPECT_EQ(e.sysErrno, EBADF);
     }
+    // pathOf too, on every platform: a closed descriptor is an error, not a
+    // file whose path the system cannot tell.
+    try {
+        (void)file::pathOf(fd);
+        ADD_FAILURE() << "no Error was thrown";
+    } catch (const Error& e) {
+        EXPECT_EQ(e.kind, Error::Kind::FileSystem);
+        EXPECT_EQ(e.sysErrno, EBADF);
+    }
 }
 
 // The descriptor keeps naming the file it opened when the path moves, and a

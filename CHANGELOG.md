@@ -29,7 +29,8 @@ on the descriptor, that it is the file the check allowed).
   `\\?\` prefix. `std::nullopt` when the system cannot tell (no `/proc`,
   an error, a handle that is not a disk file) or answers something that is
   not an absolute path (Linux's `pipe:[...]`). Answered as the system says
-  it, including Linux's `" (deleted)"` suffix.
+  it, including Linux's `" (deleted)"` suffix. A closed descriptor throws
+  `FileSystem` (`EBADF`) on every platform.
 - `file::isSameFile(int fd, path)`: whether the path, symbolic links
   followed, names the open file: the same device and inode (POSIX), the same
   volume serial number and file index (Windows). False when the path cannot
@@ -38,9 +39,36 @@ on the descriptor, that it is the file the check allowed).
 ### Changed
 
 - Windows: `finalPathOf` (behind `realPath`) and `pathOf` share one helper
-  that reads a handle's final path. The Windows and macOS code of this
-  release was written by inspection, parallel to `linkCount` and `realPath`,
-  without a build on those systems.
+  that reads a handle's final path. The Windows code was built and tested in
+  CI (the Windows job, MSVC x64); the macOS code (`F_GETPATH`) is verified by
+  inspection only: no macOS runner was available. Run the macOS job before
+  tagging.
+
+### Ecosystem: the other runtimes must raise their protoIO floor
+
+protoIO's CMake package stays `SameMinorVersion` compatible
+(`CMakeLists.txt`, `write_basic_package_version_file`), so once 0.8.0 is
+installed system-wide (`protoio-dev`), a runtime that asks for 0.7.x refuses
+it: it falls back to a sibling `../protoIO` checkout where one exists and
+fails to configure where none does (a package-only build). protoST requires
+0.8.0 for the additions above; in the same ecosystem release:
+
+- **protoClojure** asks for 0.7.1: `CMakeLists.txt:203`
+  (`find_package(protoIO 0.7.1 CONFIG QUIET)`, with its comment at 199-202),
+  `docs/INSTALLATION.md:27` ("protoIO 0.7.1 or a later 0.7"), and the CI pins
+  `.github/workflows/ci.yml:64-70` (`PROTOIO_REF` ecdfb62, tag v0.7.1) and
+  `.github/workflows/cross-platform.yml:30-32`.
+- **protoScala** asks for 0.7.0: `CMakeLists.txt:363`
+  (`PROTOSCALA_PROTOIO_MIN_VERSION "0.7.0"`, with its reasoning at 355-362:
+  it took 0.7.0 so that it and protoST link one protoIO archive in
+  `umd/protost-interop`; with protoST at 0.8.0 that holds only at 0.8.0),
+  `docs/INSTALLATION.md:34` ("protoIO 0.7.0 or newer within 0.7"),
+  `README.md:360`, `docs/DECISIONS-LOG.md:843` (the 2026-11-14 entry to
+  supersede), and the CI pins `.github/workflows/ci.yml:73-83` (`PROTOIO_REF`
+  a4274c43, tag v0.7.0) and `.github/workflows/cross-platform.yml:37`.
+
+Neither calls the new API; each only needs the floor (and pins) moved to
+0.8.0. Not changed in this branch.
 
 ## 0.7.1 - 2026-11-23
 

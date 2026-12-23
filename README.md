@@ -96,7 +96,8 @@ on-disk directory with them). Contracts worth knowing:
     `/proc/self/fd/<fd>` on Linux (with its `" (deleted)"` suffix when the
     last name was removed), `F_GETPATH` on macOS, `GetFinalPathNameByHandleW`
     on Windows; `std::nullopt` where the system cannot tell, or answers
-    something that is not an absolute path (a pipe, a socket).
+    something that is not an absolute path (a pipe, a socket). A closed
+    descriptor throws `FileSystem` (`EBADF`), as for `stat(fd)`.
   - `isSameFile(fd, path)` compares the file a path names (links followed)
     with the open one: device and inode on POSIX (CPython's
     `os.path.samestat`), volume serial number and file index on Windows;
@@ -265,7 +266,7 @@ cmake -S . -B build_tsan -DCMAKE_BUILD_TYPE=Debug -DPROTOIO_TSAN=ON
 cmake --build build_tsan -j4
 setarch "$(uname -m)" -R ctest --test-dir build_tsan -L 'stream|net|process|file|encoding|digest|msgpack|random|clock' --output-on-failure
 
-# Debian package: protoio-dev_0.7.1_<arch>.deb (static library, headers, CMake package)
+# Debian package: protoio-dev_0.8.0_<arch>.deb (static library, headers, CMake package)
 (cd build_release && cpack -G DEB)
 ```
 
@@ -445,7 +446,7 @@ runtime prefers an installed package and falls back to a sibling checkout,
 the same resolution order the runtimes use for protoCore:
 
 ```cmake
-find_package(protoIO 0.7 CONFIG QUIET)
+find_package(protoIO 0.8 CONFIG QUIET)
 if(NOT protoIO_FOUND)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../protoIO/CMakeLists.txt")
         # Developer fallback: build the sibling source tree as part of this one.

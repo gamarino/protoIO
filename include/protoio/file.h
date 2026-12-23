@@ -223,7 +223,7 @@ Stat stat(int fd);
 // answers a path it did not get from the descriptor. The answer is what the
 // system says, unchanged, including Linux's " (deleted)" suffix for a file
 // whose last name was removed. isSameFile is the fallback where it answers
-// std::nullopt.
+// std::nullopt. A closed descriptor throws FileSystem (EBADF), as for stat.
 std::optional<std::string> pathOf(int fd);
 
 // Whether `path` (symbolic links followed, as stat(2)) names the file open on
