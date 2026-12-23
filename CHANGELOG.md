@@ -39,10 +39,9 @@ on the descriptor, that it is the file the check allowed).
 ### Changed
 
 - Windows: `finalPathOf` (behind `realPath`) and `pathOf` share one helper
-  that reads a handle's final path. The Windows code was built and tested in
-  CI (the Windows job, MSVC x64); the macOS code (`F_GETPATH`) is verified by
-  inspection only: no macOS runner was available. Run the macOS job before
-  tagging.
+  that reads a handle's final path. The Windows and macOS code was built and
+  tested in CI (MSVC x64 and Apple clang arm64, every new test passing,
+  `F_GETPATH` after a rename included).
 
 ### Ecosystem: the other runtimes must raise their protoIO floor
 
